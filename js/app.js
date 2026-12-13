@@ -49,6 +49,7 @@ let routeArg = null;
 function parseRoute() {
   const h = location.hash.replace(/^#\/?/, '');
   if (h.startsWith('hand-')) { route = 'hand'; routeArg = h.slice(5); }
+  else if (h.startsWith('replay-')) { route = 'replay'; routeArg = h.slice(7); }
   else if (h === 'list') { route = 'list'; routeArg = null; }
   else { route = 'new'; routeArg = null; }
 }
@@ -476,21 +477,131 @@ async function renderHand(id) {
       ${x.net != null ? `<span class="net big ${x.net >= 0 ? 'win' : 'loss'}">${signed(x.net)}</span>` : ''}
     </section>
     ${streets}
-    ${shown.length ? `<div class="street"><span class="lbl">Cartes montrées</span> ${shown.map((p) => `${p} ${x.opponents[p].cards.map((c) => cardHTML(c, 'mc')).join('')}`).join(' ')}</div>` : ''}
+    ${shown.length ? `<div class="street"><span class="lbl">Cartes montrées</span><div class="shown">${shown.map((p) => `<span class="shown-p"><b>${p}</b><span class="hc">${x.opponents[p].cards.map((c) => cardHTML(c, 'mc')).join('')}</span></span>`).join('')}</div></div>` : ''}
     <p class="muted">Pot final ${fmt(st.pot)} BB${x.result ? ' · ' + { win: 'gagné', split: 'partagé', lose: 'perdu' }[x.result] : ''}</p>
     ${x.note || x.review ? `<div class="note">${x.review ? '<em class="tag-review">à revoir</em> ' : ''}${esc(x.note)}</div>` : ''}
+    <a class="act replay-btn" href="#replay-${esc(x.id)}">▶ Rejouer la main</a>
     <div class="acts">
       <button class="act" data-a="edit" data-v="${esc(x.id)}">Modifier</button>
       <button class="act danger" data-a="delete" data-v="${esc(x.id)}">${confirmDelete ? 'Confirmer' : 'Supprimer'}</button>
     </div>`;
 }
 
+/* ---------- Écran : replayer ---------- */
+let rp = { id: null, hand: null, step: 0, timer: null };
+
+function stopPlay() { clearInterval(rp.timer); rp.timer = null; }
+
+async function renderReplay(id) {
+  $('#footer').hidden = true;
+  if (rp.id !== id) {
+    stopPlay();
+    rp = { id, hand: await getHand(id).catch(() => null), step: 0, timer: null };
+  }
+  const x = rp.hand;
+  if (!x) { $('#title').textContent = 'Main introuvable'; $('#view').innerHTML = `<p class="hint big"><a href="#list">Retour à la liste</a></p>`; return; }
+  $('#title').textContent = 'Replayer';
+  drawReplay();
+}
+
+function drawReplay() {
+  const x = rp.hand;
+  const total = x.actions.length;
+  const last = total + 1; // dernière étape : résultat
+  rp.step = Math.max(0, Math.min(last, rp.step));
+  const k = Math.min(rp.step, total);
+  const st = replay({ ...x, actions: x.actions.slice(0, k) });
+  const final = rp.step === last;
+  const full = replay(x);
+  const lastAct = k > 0 ? st.log[st.log.length - 1] : null;
+  // Board visible selon la street atteinte
+  const shownBoard = st.status === 'showdown' || final ? 5 : [0, 3, 4, 5][st.streetIdx];
+  const board = x.board.map((c, i) => (i < shownBoard && c ? cardHTML(c, 'rc') : `<span class="rc back${i < shownBoard ? '' : ' ghost'}"></span>`)).join('');
+  const heroIdx = POSITIONS.indexOf(x.heroPos);
+  const seats = players(x).map((p) => {
+    const rel = (POSITIONS.indexOf(p) - heroIdx + 9) % 9;
+    const ang = (Math.PI / 2) + rel * (2 * Math.PI / 9);
+    const sx = 50 + 41 * Math.cos(ang), sy = 50 + 41 * Math.sin(ang);
+    const bx = 50 + 23 * Math.cos(ang), by = 50 + 25 * Math.sin(ang);
+    const isHero = p === x.heroPos;
+    const cards = isHero ? x.heroCards : (final ? x.opponents[p]?.cards : null);
+    const cardsHTML = cards && cards.some(Boolean)
+      ? cards.map((c) => cardHTML(c, 'rc sm')).join('')
+      : '<span class="rc sm back"></span><span class="rc sm back"></span>';
+    const folded = st.folded.has(p);
+    const acting = !final && st.next === p;
+    const justActed = lastAct && lastAct.pos === p && !final;
+    const bet = st.committed[p] || 0;
+    const winner = final && (full.status === 'fold' ? full.winner === p : full.auto ? full.auto.winners.includes(p) : (isHero && x.result === 'win'));
+    return `<div class="seat ${isHero ? 'hero' : ''} ${folded ? 'folded' : ''} ${acting ? 'acting' : ''} ${winner ? 'winner' : ''}" style="left:${sx}%;top:${sy}%">
+        <div class="seat-cards">${cardsHTML}</div>
+        <div class="seat-box"><b>${isHero ? 'Moi' : p}</b><span>${fmt(st.remaining[p])}</span></div>
+        ${justActed ? `<span class="bubble">${esc(actLabel(lastAct))}</span>` : ''}
+      </div>
+      ${bet > 0 && !final ? `<span class="bet" style="left:${bx}%;top:${by}%">${fmt(bet)}</span>` : ''}`;
+  }).join('');
+
+  let caption;
+  if (final) {
+    caption = full.status === 'fold'
+      ? `${full.winner === x.heroPos ? 'Je gagne' : full.winner + ' gagne'} ${fmt(full.pot)} BB`
+      : full.auto ? (full.auto.result === 'lose' ? `${full.auto.winners.join(', ')} gagne avec ${full.auto.bestHand.toLowerCase()}` : `${full.auto.result === 'split' ? 'Partagé' : 'Je gagne'} avec ${full.auto.heroHand.toLowerCase()}`)
+      : x.result ? { win: 'Je gagne', split: 'Pot partagé', lose: 'Je perds' }[x.result] : 'Fin du coup';
+    if (full.net != null) caption += ` · ${signed(full.net)} BB pour moi`;
+  } else if (lastAct) {
+    caption = `${STREET_LABEL[lastAct.street]} : ${lastAct.pos === x.heroPos ? 'Moi' : lastAct.pos} ${actLabel(lastAct)}`;
+  } else {
+    caption = 'Début du coup : blindes posées';
+  }
+
+  $('#view').innerHTML = `
+    <a class="back" href="#hand-${esc(x.id)}">‹ Détail de la main</a>
+    <div class="table-wrap">
+      <div class="felt"></div>
+      <div class="center">
+        <div class="rboard">${board}</div>
+        <div class="rpot">Pot ${fmt(st.pot)} BB</div>
+      </div>
+      ${seats}
+    </div>
+    <p class="caption">${esc(caption)}</p>
+    <div class="progress"><span style="width:${(rp.step / last) * 100}%"></span></div>
+    <div class="controls">
+      <button class="ctl" data-a="rp-first" aria-label="Début">⏮</button>
+      <button class="ctl" data-a="rp-prev" aria-label="Précédent">◀</button>
+      <button class="ctl play" data-a="rp-play" aria-label="${rp.timer ? 'Pause' : 'Lecture'}">${rp.timer ? '❚❚' : '▶'}</button>
+      <button class="ctl" data-a="rp-next" aria-label="Suivant">▶▶</button>
+      <button class="ctl" data-a="rp-last" aria-label="Fin">⏭</button>
+    </div>
+    <p class="hint" style="text-align:center">Étape ${rp.step} / ${last}</p>`;
+}
+
+function actLabel(e) {
+  const verb = e.allin ? 'all-in' : e.act;
+  if (e.act === 'call') return `${verb} ${fmt(e.amount)}`;
+  if (e.to != null) return `${verb} ${fmt(e.to)}`;
+  return verb;
+}
+
+function togglePlay() {
+  if (rp.timer) { stopPlay(); drawReplay(); return; }
+  if (rp.step >= rp.hand.actions.length + 1) rp.step = 0;
+  rp.timer = setInterval(() => {
+    rp.step += 1;
+    if (rp.step >= rp.hand.actions.length + 1) stopPlay();
+    drawReplay();
+  }, 1100);
+  drawReplay();
+}
+
 /* ---------- Rendu ---------- */
 async function render() {
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.route === (route === 'hand' ? 'list' : route)));
   if (route !== 'new') $('#actionbar').hidden = true;
+  if (route !== 'replay') stopPlay();
   if (route === 'list') await renderList();
   else if (route === 'hand') await renderHand(routeArg);
+  else if (route === 'replay') await renderReplay(routeArg);
   else renderNew();
   renderPicker();
 }
@@ -562,6 +673,11 @@ document.addEventListener('click', async (ev) => {
       else { confirmDelete = false; await deleteHand(v); toast('Main supprimée'); location.hash = '#list'; }
       break;
     case 'export': exportHands(); break;
+    case 'rp-first': stopPlay(); rp.step = 0; drawReplay(); break;
+    case 'rp-prev': stopPlay(); rp.step -= 1; drawReplay(); break;
+    case 'rp-next': stopPlay(); rp.step += 1; drawReplay(); break;
+    case 'rp-last': stopPlay(); rp.step = rp.hand.actions.length + 1; drawReplay(); break;
+    case 'rp-play': togglePlay(); break;
   }
 });
 

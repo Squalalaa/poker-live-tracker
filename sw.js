@@ -1,6 +1,6 @@
 // Service worker : met l'appli en cache pour qu'elle marche hors ligne.
 // Les fichiers se mettent à jour tout seuls au lancement suivant.
-const VERSION = 'v5';
+const VERSION = 'v6';
 const CACHE = `poker-tracker-${VERSION}`;
 const FILES = [
   './',
