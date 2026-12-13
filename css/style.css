@@ -180,3 +180,6 @@ textarea { resize: vertical; }
 
 .recap-row { display: flex; align-items: center; gap: 8px; }
 .recap-row .recap { flex: 1; }
+.sheet-slots { display: flex; gap: 6px; }
+.sheet-slots .mini-slot.on { border: 2px solid var(--ac); box-shadow: 0 0 0 3px rgba(242,193,78,.3); }
+.sheet-slots .mini-slot.on:has(.mc) { border: 2px solid var(--ac); }

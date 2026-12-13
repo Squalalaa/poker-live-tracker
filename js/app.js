@@ -74,16 +74,21 @@ function setCard(t, c) {
   else if (t.kind === 'board') draft.board[t.i] = c;
   else { const o = draft.opponents[t.pos]; o.cards = o.cards || [null, null]; o.cards[t.i] = c; }
 }
+// Cartes d'un même groupe : ma main (2), main d'un adversaire (2), flop (3), turn (1), river (1)
+function group(t) {
+  if (t.kind === 'board') return t.i < 3 ? [0, 1, 2].map((i) => ({ kind: 'board', i })) : [{ kind: 'board', i: t.i }];
+  return [0, 1].map((i) => ({ ...t, i }));
+}
+// Après une carte, on passe toujours à la suivante du groupe.
 function nextTarget(t) {
-  if (t.kind === 'hero' && t.i === 0 && !draft.heroCards[1]) return { kind: 'hero', i: 1 };
-  if (t.kind === 'opp' && t.i === 0) { const o = draft.opponents[t.pos]; if (!o?.cards?.[1]) return { ...t, i: 1 }; }
-  if (t.kind === 'board' && t.i < 2 && !draft.board[t.i + 1]) return { kind: 'board', i: t.i + 1 };
-  return null;
+  const g = group(t);
+  const k = g.findIndex((x) => x.i === t.i);
+  return g[k + 1] || null;
 }
 function targetLabel(t) {
-  if (t.kind === 'hero') return `Ma carte ${t.i + 1}`;
-  if (t.kind === 'opp') return `${t.pos} : carte ${t.i + 1}`;
-  return ['Flop 1', 'Flop 2', 'Flop 3', 'Turn', 'River'][t.i];
+  if (t.kind === 'hero') return `Ma carte ${t.i + 1}/2`;
+  if (t.kind === 'opp') return `${t.pos} : carte ${t.i + 1}/2`;
+  return ['Flop 1/3', 'Flop 2/3', 'Flop 3/3', 'Turn', 'River'][t.i];
 }
 function openPicker(target) { picker = { target, rank: null }; renderPicker(); }
 function closePicker() { picker = null; renderPicker(); }
@@ -99,6 +104,11 @@ function renderPicker() {
     <section class="sheet-panel" role="dialog" aria-label="Choix d'une carte">
       <div class="sheet-head">
         <h2>${esc(targetLabel(picker.target))}</h2>
+        <span class="sheet-slots">${group(picker.target).map((g) => {
+          const c = getCard(g);
+          const on = g.i === picker.target.i ? ' on' : '';
+          return `<button class="mini-slot${on}" data-a="pick-go" data-i="${g.i}" aria-label="${esc(targetLabel(g))}">${c ? cardHTML(c, 'mc') : ''}</button>`;
+        }).join('')}</span>
         ${cur ? `<button class="ghost" data-a="pick-clear">Effacer</button>` : ''}
         <button class="ghost" data-a="pick-close">Fermer</button>
       </div>
@@ -495,6 +505,7 @@ document.addEventListener('click', async (ev) => {
     case 'stack': draft.heroStack = r1(Math.max(0, num(draft.heroStack) + Number(v))); changed(); break;
     case 'card': openPicker({ kind: b.dataset.k, i: Number(b.dataset.i), pos: b.dataset.pos }); break;
     case 'pick-close': closePicker(); break;
+    case 'pick-go': picker = { target: { ...picker.target, i: Number(b.dataset.i) }, rank: null }; renderPicker(); break;
     case 'pick-clear': setCard(picker.target, null); saveDraft(); closePicker(); render(); break;
     case 'pick-rank': picker.rank = v; renderPicker(); break;
     case 'pick-suit': {
