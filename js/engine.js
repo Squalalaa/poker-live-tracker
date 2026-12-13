@@ -1,5 +1,6 @@
 // Moteur de coup : rejoue les actions pour savoir qui parle, le pot, ce qui reste à payer.
 // Tous les montants sont en BB.
+import { bestHand, compareScore, HAND_NAME } from './cards.js';
 
 export const POSITIONS = ['UTG', 'UTG+1', 'UTG+2', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
 const POSTFLOP = ['SB', 'BB', 'UTG', 'UTG+1', 'UTG+2', 'LJ', 'HJ', 'CO', 'BTN'];
@@ -165,16 +166,38 @@ function finish(st, hand) {
   st.net = null;
   if (h && st.status === 'fold') {
     st.net = r1((st.winner === h ? st.pot : 0) - st.heroInvested);
-  } else if (h && st.status === 'showdown' && hand.result) {
+  } else if (h && st.status === 'showdown' && (autoResult(st, hand) || hand.result)) {
     if (st.folded.has(h)) st.net = r1(-st.heroInvested);
     else {
-      const share = hand.result === 'win' ? 1 : hand.result === 'split' ? 1 / active(st).length : 0;
+      const res = st.auto ? st.auto.result : hand.result;
+      const nWin = st.auto ? st.auto.winners.length : active(st).length;
+      const share = res === 'win' ? 1 : res === 'split' ? 1 / Math.max(2, nWin) : 0;
       st.net = r1(st.pot * share - st.heroInvested);
     }
   } else if (h && st.folded.has(h)) {
     st.net = r1(-st.heroInvested);
   }
   return st;
+}
+
+/** Si toutes les cartes sont connues à l'abattage, trouve le gagnant tout seul. */
+function autoResult(st, hand) {
+  const h = hand.heroPos;
+  if (st.folded.has(h)) return null;
+  const board = hand.board || [];
+  if (board.length < 5 || board.some((c) => !c)) return null;
+  const hands = {};
+  for (const p of active(st)) {
+    const cards = p === h ? hand.heroCards : hand.opponents?.[p]?.cards;
+    if (!cards || !cards[0] || !cards[1]) return null;
+    hands[p] = bestHand([...cards, ...board]);
+  }
+  let best = null;
+  for (const p in hands) if (!best || compareScore(hands[p], best) > 0) best = hands[p];
+  const winners = Object.keys(hands).filter((p) => compareScore(hands[p], best) === 0);
+  const result = !winners.includes(h) ? 'lose' : winners.length > 1 ? 'split' : 'win';
+  st.auto = { result, winners, heroHand: HAND_NAME[hands[h][0]], bestHand: HAND_NAME[best[0]] };
+  return result;
 }
 
 function sizes(st, p) {

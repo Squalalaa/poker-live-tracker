@@ -130,11 +130,21 @@ function renderNew() {
   const sessionTxt = `${h.tag || 'Sans tag'} · ${levelTxt}`;
 
   // Grille des positions
+  const mode = posMode();
+  const opps = POSITIONS.filter((p) => h.opponents[p]);
+  const check = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>';
   const posGrid = POSITIONS.map((p) => {
     const cls = p === h.heroPos ? 'me' : h.opponents[p] ? 'op' : '';
-    const label = p === h.heroPos ? `${p} · moi` : p;
-    return `<button class="pos ${cls}" data-a="pos" data-v="${p}">${label}</button>`;
+    const sub = p === h.heroPos ? `${check} Moi` : h.opponents[p] ? `${check} Adv.` : '';
+    const flash = p === lastTapped ? ' flash' : '';
+    return `<button class="pos ${cls}${flash}" data-a="pos" data-v="${p}" aria-pressed="${cls ? 'true' : 'false'}"><span>${p}</span>${sub ? `<small>${sub}</small>` : ''}</button>`;
   }).join('');
+  lastTapped = null;
+  const recap = `<div class="recap">
+      <span class="badge ${h.heroPos ? 'me' : 'none'}">Moi : ${h.heroPos || '?'}</span>
+      <span class="vs">vs</span>
+      ${opps.length ? opps.map((p) => `<span class="badge op">${p}</span>`).join('') : '<span class="badge none">aucun adversaire</span>'}
+    </div>`;
 
   const oppRows = Object.keys(h.opponents).length
     ? POSITIONS.filter((p) => h.opponents[p]).map((p) => {
@@ -171,31 +181,47 @@ function renderNew() {
     const p = st.next;
     const who = p === h.heroPos ? 'À moi de parler' : `À ${p} de parler`;
     const sz = st.sizes;
+    const verb = sz.isBet ? 'Bet' : 'Raise';
+    const canRaise = sz.max > st.currentBet;
+    if (raiseTo != null) raiseTo = clampRaise(raiseTo, st);
+    const isAllin = raiseTo != null && raiseTo >= sz.max;
     panel = `
-      <div class="turn"><span>${who}</span><span>${st.toCall > 0 ? `à payer ${fmt(st.toCall)} BB` : STREET_LABEL[st.street]}</span></div>
+      <div class="turn"><span>${who}</span><span>${STREET_LABEL[st.street]} · pot ${fmt(st.pot)}${st.toCall > 0 ? ` · à payer ${fmt(st.toCall)}` : ''}</span></div>
       <div class="acts">
         <button class="act" data-a="act" data-v="fold">Fold</button>
         ${st.canCheck
           ? `<button class="act main" data-a="act" data-v="check">Check</button>`
           : `<button class="act main" data-a="act" data-v="call">Call ${fmt(st.toCall)}</button>`}
-        <button class="act danger" data-a="act" data-v="allin">All-in ${fmt(sz.max)}</button>
+        <button class="act raise ${raiseTo != null ? 'open' : ''}" data-a="r-open" ${canRaise ? '' : 'disabled'}>${verb}${raiseTo != null ? ' ▾' : ''}</button>
       </div>
-      <div class="sizes">
-        <span class="lbl">${sz.isBet ? 'Bet' : 'Raise'}</span>
-        ${sz.list.map((o) => `<button class="pill" data-a="size" data-v="${o.to}">${o.label}<small>${fmt(o.to)}</small></button>`).join('')}
-        <label class="custom"><input inputmode="decimal" id="custom" placeholder="BB" aria-label="Montant libre en BB"><button class="pill" data-a="custom">OK</button></label>
-      </div>`;
+      ${raiseTo != null ? `<div class="raise-box">
+        <div class="raise-amt">
+          <button class="round" data-a="r-step" data-v="-1" aria-label="Diminuer">−</button>
+          <label><input id="ramt" inputmode="decimal" value="${fmt(raiseTo)}" aria-label="Montant en BB"><span>BB</span></label>
+          <button class="round" data-a="r-step" data-v="1" aria-label="Augmenter">+</button>
+        </div>
+        <div class="sizes">
+          ${sz.list.map((o) => `<button class="pill ${o.to === raiseTo ? 'on' : ''}" data-a="r-set" data-v="${o.to}">${o.label}${o.label === fmt(o.to) ? '' : `<small>${fmt(o.to)}</small>`}</button>`).join('')}
+          <button class="pill allin ${isAllin ? 'on' : ''}" data-a="r-set" data-v="${sz.max}">All-in<small>${fmt(sz.max)}</small></button>
+        </div>
+        <button class="act raise full" data-a="r-ok">${isAllin ? `All-in ${fmt(sz.max)} BB` : `${verb} à ${fmt(raiseTo)} BB`}</button>
+      </div>` : ''}`;
   } else if (st.status === 'fold') {
     const w = st.winner === h.heroPos ? 'Je gagne le pot' : `${st.winner} gagne le pot`;
     panel = `<div class="done"><b>${w}</b> (${fmt(st.pot)} BB)<span class="net ${st.net >= 0 ? 'win' : 'loss'}">${signed(st.net)} BB</span></div>`;
   } else if (st.status === 'showdown') {
     const heroIn = !st.folded.has(h.heroPos);
+    const auto = st.auto;
+    const res = auto ? auto.result : h.result;
+    const autoTxt = auto
+      ? (auto.result === 'lose' ? `${auto.winners.join(', ')} gagne avec ${auto.bestHand.toLowerCase()} (moi : ${auto.heroHand.toLowerCase()})` : `${auto.result === 'split' ? 'Partagé' : 'Gagné'} avec ${auto.heroHand.toLowerCase()}`)
+      : '';
     panel = `<div class="done"><b>Abattage</b>${heroIn ? '' : ' (je suis couché)'}
         ${st.net != null ? `<span class="net ${st.net >= 0 ? 'win' : 'loss'}">${signed(st.net)} BB</span>` : ''}</div>
       ${heroIn ? `<div class="acts">
-        ${['win', 'split', 'lose'].map((r) => `<button class="act ${h.result === r ? 'main' : ''}" data-a="result" data-v="${r}">${{ win: 'Gagné', split: 'Partagé', lose: 'Perdu' }[r]}</button>`).join('')}
+        ${['win', 'split', 'lose'].map((r) => `<button class="act ${res === r ? 'main' : ''}" data-a="result" data-v="${r}" ${auto ? 'disabled' : ''}>${{ win: 'Gagné', split: 'Partagé', lose: 'Perdu' }[r]}</button>`).join('')}
       </div>` : ''}
-      <p class="hint">Ajoute les cartes montrées par les adversaires si tu les connais.</p>`;
+      <p class="hint">${auto ? `Rempli automatiquement : ${esc(autoTxt)}.` : 'Ajoute les cartes montrées par les adversaires : le résultat se remplira tout seul.'}</p>`;
   }
 
   $('#title').textContent = h.id ? 'Modifier la main' : 'Nouvelle main';
@@ -218,18 +244,28 @@ function renderNew() {
         </div>
       </div>
     </section>
-    <section>
-      <span class="lbl">Dans le coup <small>1 tap moi · 2 taps adversaire · 3 taps retire</small></span>
-      <div class="pos-grid">${posGrid}</div>
+    ${h.actions.length && !seatsOpen ? `<section class="seats">
+      <div class="recap-row">${recap}<button class="pill" data-a="seats-edit">Modifier</button></div>
       ${oppRows ? `<div class="opps">${oppRows}</div>` : ''}
-    </section>
+    </section>` : `<section class="seats">
+      <div class="seg" role="tablist">
+        <button class="${mode === 'me' ? 'on me' : ''}" data-a="posmode" data-v="me" role="tab" aria-selected="${mode === 'me'}">1. Ma position</button>
+        <button class="${mode === 'op' ? 'on op' : ''}" data-a="posmode" data-v="op" role="tab" aria-selected="${mode === 'op'}">2. Adversaires</button>
+      </div>
+      <p class="seat-hint">${mode === 'me' ? 'Touche <b class="me">ta</b> position.' : 'Touche chaque adversaire <b class="op">encore dans le coup</b>. Re-touche pour l’enlever.'}</p>
+      <div class="pos-grid">${posGrid}</div>
+      ${recap}
+      ${oppRows ? `<div class="opps">${oppRows}</div>` : ''}
+    </section>`}
     ${ps.length >= 2 ? `<section>${boardVisible ? board : ''}${log}</section>` : ''}
-    <section class="panel">${panel}</section>
     <section class="extra">
       <label class="check"><input type="checkbox" data-f="review" ${h.review ? 'checked' : ''}> À revoir</label>
       <textarea data-f="note" rows="2" placeholder="Note (lecture adverse, doute…)">${esc(h.note)}</textarea>
     </section>`;
 
+  if (scrollEnd) { scrollEnd = false; requestAnimationFrame(() => { const v = $('#view'); v.scrollTop = v.scrollHeight; }); }
+  $('#actionbar').innerHTML = panel;
+  $('#actionbar').hidden = !panel;
   $('#footer').innerHTML = `
     <button class="act" data-a="undo" ${h.actions.length ? '' : 'disabled'}>Annuler</button>
     <button class="act" data-a="reset">Vider</button>
@@ -263,25 +299,50 @@ function sessionForm() {
 
 /* ---------- Actions sur la saisie ---------- */
 function changed() { saveDraft(); render(); }
-// Après une action, garde le panneau d'action visible sans avoir à scroller.
-function showPanel() {
-  requestAnimationFrame(() => document.querySelector('.panel')?.scrollIntoView({ block: 'end', behavior: 'smooth' }));
-}
+
+// Mode de sélection des positions : 'me' (ma position) ou 'op' (adversaires)
+let posModeSel = null;
+let seatsOpen = false;
+let scrollEnd = false;
+let lastTapped = null;
+function posMode() { return posModeSel || (draft.heroPos ? 'op' : 'me'); }
+function buzz() { try { navigator.vibrate?.(12); } catch { /* pas de vibration */ } }
 
 function togglePos(p) {
   const h = draft;
   const before = players(h).join();
-  if (p === h.heroPos) { h.heroPos = null; h.opponents[p] = { stack: h.heroStack, cards: [null, null] }; }
-  else if (h.opponents[p]) delete h.opponents[p];
-  else if (!h.heroPos) h.heroPos = p;
-  else h.opponents[p] = { stack: h.heroStack, cards: [null, null] };
+  if (posMode() === 'me') {
+    delete h.opponents[p];
+    h.heroPos = p;
+    posModeSel = 'op'; // enchaîne directement sur les adversaires
+  } else if (p === h.heroPos) {
+    toast('C’est ta position. Touche « 1. Ma position » pour la changer.');
+    return;
+  } else if (h.opponents[p]) {
+    delete h.opponents[p];
+  } else {
+    h.opponents[p] = { stack: h.heroStack, cards: [null, null] };
+  }
+  lastTapped = p;
+  buzz();
   if (before !== players(h).join() && h.actions.length) { h.actions = []; h.result = null; toast('Joueurs modifiés : actions effacées'); }
+}
+
+// Montant de relance en cours d'édition (null = panneau fermé)
+let raiseTo = null;
+function clampRaise(x, st) {
+  const max = st.sizes.max;
+  const min = r1(Math.min(max, st.currentBet + (st.currentBet > 0 ? 0.1 : 0.5)));
+  return r1(Math.max(min, Math.min(max, x)));
 }
 
 function addAction(a) {
   const st = replay(draft);
   if (st.status !== 'action') return;
   draft.actions.push({ pos: st.next, ...a });
+  raiseTo = null;
+  seatsOpen = false;
+  scrollEnd = true;
   const after = replay(draft);
   // Ouvre le choix des cartes du board au changement de street
   if (after.streetIdx > st.streetIdx || (after.status === 'showdown' && st.status === 'action')) {
@@ -290,14 +351,13 @@ function addAction(a) {
     if (i >= 0) { changed(); openPicker({ kind: 'board', i }); return; }
   }
   changed();
-  showPanel();
 }
 
 async function save() {
   const h = draft;
   if (!h.heroPos && !h.heroCards.some(Boolean)) { toast('Rien à enregistrer'); return; }
   const st = replay(h);
-  const hand = { ...h, net: st.net, pot: st.pot };
+  const hand = { ...h, net: st.net, pot: st.pot, result: st.auto ? st.auto.result : h.result };
   try {
     await saveHand(hand);
   } catch (e) {
@@ -313,6 +373,7 @@ async function save() {
   if (h.tag) store.set('tags', [h.tag, ...store.get('tags', []).filter((t) => t !== h.tag)].slice(0, 12));
   const wasEdit = !!h.id;
   draft = freshHand();
+  posModeSel = null; raiseTo = null;
   saveDraft();
   toast(wasEdit ? 'Main modifiée' : 'Main enregistrée');
   if (wasEdit) location.hash = '#hand-' + hand.id; else render();
@@ -417,6 +478,7 @@ async function renderHand(id) {
 /* ---------- Rendu ---------- */
 async function render() {
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.route === (route === 'hand' ? 'list' : route)));
+  if (route !== 'new') $('#actionbar').hidden = true;
   if (route === 'list') await renderList();
   else if (route === 'hand') await renderHand(routeArg);
   else renderNew();
@@ -442,22 +504,36 @@ document.addEventListener('click', async (ev) => {
       const n = nextTarget(t);
       picker = n ? { target: n, rank: null } : null;
       await render();
-      if (!picker && t.kind === 'board') showPanel();
       break;
     }
     case 'act': addAction({ act: v }); break;
-    case 'size': addAction({ act: replay(draft).sizes.isBet ? 'bet' : 'raise', to: Number(v) }); break;
-    case 'custom': {
-      const x = num($('#custom').value);
+    case 'posmode': posModeSel = v; render(); break;
+    case 'seats-edit': seatsOpen = true; render(); break;
+    case 'r-open': {
       const st = replay(draft);
-      if (x <= st.currentBet) { toast(`Montant supérieur à ${fmt(st.currentBet)} BB attendu`); break; }
-      addAction({ act: st.sizes.isBet ? 'bet' : 'raise', to: r1(x) });
+      raiseTo = raiseTo != null ? null : clampRaise(st.sizes.list[0]?.to ?? st.currentBet * 2, st);
+      render();
+      break;
+    }
+    case 'r-set': raiseTo = Number(v); render(); break;
+    case 'r-step': {
+      const st = replay(draft);
+      const step = raiseTo < 10 ? 0.5 : raiseTo < 40 ? 1 : 5;
+      raiseTo = clampRaise(r1(raiseTo + step * Number(v)), st);
+      render();
+      break;
+    }
+    case 'r-ok': {
+      const st = replay(draft);
+      const x = clampRaise(raiseTo, st);
+      if (x >= st.sizes.max) addAction({ act: 'allin' });
+      else addAction({ act: st.sizes.isBet ? 'bet' : 'raise', to: x });
       break;
     }
     case 'result': draft.result = v; changed(); break;
-    case 'undo': draft.actions.pop(); draft.result = null; changed(); break;
+    case 'undo': draft.actions.pop(); draft.result = null; raiseTo = null; changed(); break;
     case 'reset':
-      if (b.dataset.confirm) { draft = freshHand(); changed(); toast('Main vidée'); }
+      if (b.dataset.confirm) { draft = freshHand(); posModeSel = null; raiseTo = null; changed(); toast('Main vidée'); }
       else { b.dataset.confirm = '1'; b.textContent = 'Sûr ?'; setTimeout(() => { if (b.isConnected) { delete b.dataset.confirm; b.textContent = 'Vider'; } }, 2500); }
       break;
     case 'save': save(); break;
@@ -479,6 +555,7 @@ document.addEventListener('click', async (ev) => {
 });
 
 document.addEventListener('change', (ev) => {
+  if (ev.target.id === 'ramt') { raiseTo = num(ev.target.value); render(); return; }
   const f = ev.target.dataset?.f;
   if (!f) return;
   const v = ev.target.type === 'checkbox' ? ev.target.checked : ev.target.value;
