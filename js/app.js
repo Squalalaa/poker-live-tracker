@@ -368,21 +368,28 @@ async function save() {
   const h = draft;
   if (!h.heroPos && !h.heroCards.some(Boolean)) { toast('Rien à enregistrer'); return; }
   const st = replay(h);
-  const hand = { ...h, net: st.net, pot: st.pot, result: st.auto ? st.auto.result : h.result };
+  // Net, pot et résultat sont toujours recalculés à partir du coup tel qu'il est maintenant,
+  // pour que la liste, le détail et le replayer reflètent la dernière modification.
+  const result = st.status === 'showdown' ? (st.auto ? st.auto.result : h.result) : null;
+  const hand = { ...h, net: st.net, pot: st.pot, result, updatedAt: Date.now() };
   try {
-    await saveHand(hand);
+    Object.assign(hand, await saveHand(hand));
   } catch (e) {
     toast("Erreur d'enregistrement : stockage indisponible");
     return;
   }
-  // Pré-remplissage de la main suivante
-  const prefs = store.get('prefs', {});
-  prefs.tag = h.tag;
-  prefs.level = h.level;
-  prefs.heroStack = st.net != null ? r1(Math.max(0, num(h.heroStack) + st.net)) : h.heroStack;
-  store.set('prefs', prefs);
-  if (h.tag) store.set('tags', [h.tag, ...store.get('tags', []).filter((t) => t !== h.tag)].slice(0, 12));
   const wasEdit = !!h.id;
+  // Pré-remplissage de la main suivante. Quand on corrige une ancienne main, on ne touche pas
+  // au tapis ni au niveau actuels ; seule la dernière main enregistrée les met à jour.
+  const prefs = store.get('prefs', {});
+  if (!wasEdit || prefs.lastId === h.id) {
+    prefs.lastId = hand.id;
+    prefs.tag = h.tag;
+    prefs.level = h.level;
+    prefs.heroStack = st.net != null ? r1(Math.max(0, num(h.heroStack) + st.net)) : h.heroStack;
+    store.set('prefs', prefs);
+  }
+  if (h.tag) store.set('tags', [h.tag, ...store.get('tags', []).filter((t) => t !== h.tag)].slice(0, 12));
   draft = freshHand();
   posModeSel = null; raiseTo = null;
   saveDraft();
@@ -494,9 +501,15 @@ function stopPlay() { clearInterval(rp.timer); rp.timer = null; }
 
 async function renderReplay(id) {
   $('#footer').hidden = true;
-  if (rp.id !== id) {
+  // On relit toujours la main depuis le stockage : si elle a été modifiée entre-temps,
+  // le replayer affiche la nouvelle version (et repart du début).
+  const hand = await getHand(id).catch(() => null);
+  const changedHand = rp.id !== id || !rp.hand || !hand || (hand.updatedAt || 0) !== (rp.hand.updatedAt || 0);
+  if (changedHand) {
     stopPlay();
-    rp = { id, hand: await getHand(id).catch(() => null), step: 0, timer: null };
+    rp = { id, hand, step: 0, timer: null };
+  } else {
+    rp.hand = hand;
   }
   const x = rp.hand;
   if (!x) { $('#title').textContent = 'Main introuvable'; $('#view').innerHTML = `<p class="hint big"><a href="#list">Retour à la liste</a></p>`; return; }
@@ -670,7 +683,12 @@ document.addEventListener('click', async (ev) => {
     }
     case 'delete':
       if (!confirmDelete) { confirmDelete = true; render(); setTimeout(() => { confirmDelete = false; if (route === 'hand') render(); }, 3000); }
-      else { confirmDelete = false; await deleteHand(v); toast('Main supprimée'); location.hash = '#list'; }
+      else {
+        confirmDelete = false; await deleteHand(v);
+        if (rp.id === v) { stopPlay(); rp = { id: null, hand: null, step: 0, timer: null }; }
+        if (draft.id === v) { draft = freshHand(); saveDraft(); }
+        toast('Main supprimée'); location.hash = '#list';
+      }
       break;
     case 'export': exportHands(); break;
     case 'rp-first': stopPlay(); rp.step = 0; drawReplay(); break;
@@ -742,5 +760,13 @@ parseRoute();
 render();
 requestPersistence();
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  // Quand une nouvelle version de l'appli est installée, on recharge une fois pour l'utiliser tout de suite.
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded) return;
+    reloaded = true;
+    location.reload();
+  });
+  navigator.serviceWorker.register('./sw.js').then((reg) => reg.update()).catch(() => {});
 }
